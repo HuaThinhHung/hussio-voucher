@@ -9,6 +9,7 @@ export async function proxy(req: NextRequest) {
   const isPublic =
     pathname.startsWith("/login") ||
     pathname.startsWith("/api/login") ||
+    pathname.startsWith("/api/usage") ||
     pathname.startsWith("/_next") ||
     /\.(png|jpe?g|svg|gif|webp|ico|txt|woff2?|ttf)$/i.test(pathname);
 
