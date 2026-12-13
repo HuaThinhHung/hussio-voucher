@@ -5,8 +5,14 @@ export const dynamic = "force-dynamic";
 // Theo dõi realtime 3 mã voucher Kho (key hiển thị -> mã thật trên Shopify).
 const CODES = ["HUSSIO20K", "HUSSIO50K", "HUSSIO100K"];
 
-const ORIGIN = "https://hussio.com";
 const TTL = 15_000; // 15 giây: hạn chế gọi Shopify.
+
+// Cho phép storefront hussio.com (và www) gọi chéo.
+function originFor(req: Request): string {
+  const o = req.headers.get("origin") || "";
+  if (/^https:\/\/([a-z0-9-]+\.)?hussio\.com$/i.test(o)) return o;
+  return "https://hussio.com";
+}
 
 function shop() {
   return process.env.SHOPIFY_SHOP || process.env.SHOPIFY_STORE_DOMAIN || "";
@@ -73,24 +79,25 @@ async function fetchUsage() {
 let cache: { at: number; codes: Record<string, { used: number; total: number } | null> } | null =
   null;
 
-function cors(res: NextResponse) {
-  res.headers.set("Access-Control-Allow-Origin", ORIGIN);
+function cors(res: NextResponse, req: Request) {
+  res.headers.set("Access-Control-Allow-Origin", originFor(req));
+  res.headers.set("Vary", "Origin");
   res.headers.set("Cache-Control", "no-store");
   return res;
 }
 
-export function OPTIONS() {
-  return cors(new NextResponse(null, { status: 204 }));
+export function OPTIONS(req: Request) {
+  return cors(new NextResponse(null, { status: 204 }), req);
 }
 
 // GET /api/usage -> { at, codes: { HUSSIO20K: { used, total }, ... } }
-export async function GET() {
+export async function GET(req: Request) {
   try {
     if (!cache || Date.now() - cache.at > TTL) {
       cache = { at: Date.now(), codes: await fetchUsage() };
     }
-    return cors(NextResponse.json(cache));
+    return cors(NextResponse.json(cache), req);
   } catch {
-    return cors(NextResponse.json({ error: "unavailable" }, { status: 502 }));
+    return cors(NextResponse.json({ error: "unavailable" }, { status: 502 }), req);
   }
 }
