@@ -1,47 +1,77 @@
 import { NextResponse } from "next/server";
-import { adminFetch } from "@/lib/shopify";
 
 export const dynamic = "force-dynamic";
 
-// Các mã voucher theo dõi realtime (key hiển thị -> mã thật trên Shopify).
-const CODES: Record<string, string> = {
-  HUSSIO20K: "HUSSIO20K",
-  HUSSIO50K: "HUSSIO50K",
-  HUSSIO100K: "HUSSIO100K",
-};
+// Theo dõi realtime 3 mã voucher Kho (key hiển thị -> mã thật trên Shopify).
+const CODES = ["HUSSIO20K", "HUSSIO50K", "HUSSIO100K"];
 
 const ORIGIN = "https://hussio.com";
-const TTL = 15_000; // 15 giây: tránh gọi Shopify quá dày.
+const TTL = 15_000; // 15 giây: hạn chế gọi Shopify.
 
-interface ByCodeResp {
+function shop() {
+  return process.env.SHOPIFY_SHOP || process.env.SHOPIFY_STORE_DOMAIN || "";
+}
+function version() {
+  return process.env.SHOPIFY_API_VERSION || "2026-10";
+}
+
+// Token lấy qua client_credentials của app voucher-live (scope read_discounts).
+let token: string | null = null;
+let tokenExp = 0;
+async function getToken(): Promise<string> {
+  if (token && Date.now() < tokenExp) return token;
+  const res = await fetch(`https://${shop()}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "client_credentials",
+      client_id: process.env.SHOPIFY_CLIENT_ID,
+      client_secret: process.env.SHOPIFY_CLIENT_SECRET,
+    }),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error("token " + res.status);
+  const j = (await res.json()) as { access_token?: string; expires_in?: number };
+  if (!j.access_token) throw new Error("no token");
+  token = j.access_token;
+  tokenExp = Date.now() + (j.expires_in ? j.expires_in * 1000 - 60_000 : 3_600_000);
+  return token;
+}
+
+interface ByCode {
   [alias: string]: {
     codeDiscount: { asyncUsageCount?: number; usageLimit?: number | null } | null;
   } | null;
 }
 
-let cache: { at: number; codes: Record<string, { used: number; total: number } | null> } | null =
-  null;
-
 async function fetchUsage() {
-  const keys = Object.keys(CODES);
+  const t = await getToken();
   const query =
     `{` +
-    keys
-      .map(
-        (k, i) =>
-          `c${i}: codeDiscountNodeByCode(code: ${JSON.stringify(CODES[k])}) { ` +
-          `codeDiscount { ... on DiscountCodeBasic { asyncUsageCount usageLimit } } }`
-      )
-      .join("\n") +
+    CODES.map(
+      (c, i) =>
+        `c${i}: codeDiscountNodeByCode(code: ${JSON.stringify(c)}) { ` +
+        `codeDiscount { ... on DiscountCodeBasic { asyncUsageCount usageLimit } } }`
+    ).join("\n") +
     `}`;
-  const data = await adminFetch<ByCodeResp>(query);
+  const res = await fetch(`https://${shop()}/admin/api/${version()}/graphql.json`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": t },
+    body: JSON.stringify({ query }),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error("graphql " + res.status);
+  const j = (await res.json()) as { data?: ByCode };
   const out: Record<string, { used: number; total: number } | null> = {};
-  keys.forEach((k, i) => {
-    const d = data[`c${i}`]?.codeDiscount;
-    out[k] = d ? { used: d.asyncUsageCount || 0, total: d.usageLimit || 0 } : null;
+  CODES.forEach((c, i) => {
+    const d = j.data?.[`c${i}`]?.codeDiscount;
+    out[c] = d ? { used: d.asyncUsageCount || 0, total: d.usageLimit || 0 } : null;
   });
   return out;
 }
+
+let cache: { at: number; codes: Record<string, { used: number; total: number } | null> } | null =
+  null;
 
 function cors(res: NextResponse) {
   res.headers.set("Access-Control-Allow-Origin", ORIGIN);
